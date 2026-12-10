@@ -85,8 +85,9 @@ if command -v shellcheck >/dev/null 2>&1; then
       fail "missing: $script"
       continue
     fi
-    # shellcheck only parses sh/bash/dash/ksh; python and zsh scripts
-    # are checked by their own tools (step 1 parses the python ones)
+    # the shellcheck binary parses only sh/bash/dash/ksh; python and
+    # zsh scripts are checked by their own tools (step 1 parses the
+    # python ones)
     # are checked by their own tools (step 1 parses the python ones).
     case "$(head -1 "$ROOT/$script")" in
       *python*)
@@ -115,6 +116,12 @@ if HOME="$TEST_HOME" bash "$ROOT/install.sh" >"$TEST_LOG" 2>&1; then
   ok "install.sh exit 0"
 else
   fail "install.sh exited non-zero; log follows:"
+  cat "$TEST_LOG"
+fi
+if grep -q "install: system prerequisites ready:" "$TEST_LOG"; then
+  ok "installer reports the system prerequisites it ensured"
+else
+  fail "installer did not report the system prerequisites; log follows:"
   cat "$TEST_LOG"
 fi
 
@@ -276,6 +283,42 @@ if "$TOOLS" known no-such-tool >/dev/null 2>&1; then
   fail "ide-tools known should reject an unknown tool"
 else
   ok "ide-tools known rejects an unknown tool"
+fi
+for runtime in node python3 pipx brew; do
+  if "$TOOLS" known "$runtime" >/dev/null 2>&1; then
+    ok "ide-tools catalog carries the $runtime runtime"
+  else
+    fail "ide-tools does not know the $runtime runtime"
+  fi
+done
+if "$TOOLS" plan node >"$TEST_LOG" 2>&1; then
+  ok "ide-tools plan reports a Node.js runtime recipe"
+else
+  fail "ide-tools plan node failed; log follows:"
+  cat "$TEST_LOG"
+fi
+# Every catalog entry must have at least one usable recipe: a broken
+# recipes table is what leaves a user with a manual install step.
+for entry in nvim vim helix emacs nano micro opencode omp hermes claude \
+  codex gemini aider crush goose node python3 pipx brew tmux git curl \
+  expect fzf shellcheck; do
+  if "$TOOLS" plan "$entry" >"$TEST_LOG" 2>&1; then
+    ok "ide-tools has a plan for $entry"
+  else
+    fail "ide-tools has no plan for $entry; log follows:"
+    cat "$TEST_LOG"
+  fi
+done
+# A script payload may contain pipe characters; recipe_lines must not
+# truncate it. micro is only checked when it is missing, because an
+# installed entry prints its resolved path instead of the recipe.
+if ! "$TOOLS" which micro >/dev/null 2>&1; then
+  if "$TOOLS" plan micro 2>&1 | grep -q "curl https://get.micro.run | bash"; then
+    ok "ide-tools keeps pipe characters inside a script payload"
+  else
+    fail "ide-tools truncated the micro script recipe; log follows:"
+    "$TOOLS" plan micro
+  fi
 fi
 if command -v tmux >/dev/null 2>&1; then
   if "$TOOLS" ensure tmux >"$TEST_LOG" 2>&1 && grep -q "installed" "$TEST_LOG"; then

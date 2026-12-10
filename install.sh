@@ -21,13 +21,20 @@
 # runs honour --editor/--top/--bottom and otherwise install the builtin
 # defaults for the slots nothing selected (nvim / opencode / omp).
 #
-# Tool installation: a pane tool that is not installed yet is installed
-# during setup with bin/ide-tools, which prefers vendor installers that
-# need no root (curl | bash) and falls back to Homebrew, npm, pipx, or a
-# system package manager. A picked or flagged tool is therefore usable
-# when the first session starts. tmux is always ensured because the
-# launcher cannot run without it. Pass --no-install-tools to report the
-# gap with the manual install command instead of fetching anything.
+# Tool installation: nothing is left for the user to install by hand.
+# bin/ide-tools ships first and then installs every prerequisite this
+# project needs: the system tools (curl, git, tmux, and the optional
+# fzf, expect, shellcheck) and, the moment a pane choice is made, the
+# pane tool itself plus any runtime it needs. A Node-based harness gets
+# Node.js bootstrapped into ~/.local first, a pipx-based one gets Python
+# and pipx, and a tool that only ships a package-manager formula gets
+# Homebrew, which installs itself when it is missing. Recipes prefer
+# vendor installers that need no root (curl | bash) and fall back to
+# Homebrew, npm, pipx, or a system package manager, and a recipe that
+# fails is followed by the next one. tmux is always ensured because the
+# launcher cannot run without it. Pass --no-install-tools to report
+# every gap with its manual install command instead of fetching
+# anything.
 #
 # Options:
 #   --bin-dir DIR   install the bin scripts into DIR (default ~/.local/bin)
@@ -146,6 +153,77 @@ warn_missing() {
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "install: WARNING: $bin not found. $hint" >&2
   fi
+}
+
+# system_tool_hint TOOL: the manual install command reported when a
+# system prerequisite is missing and tools may not be fetched.
+system_tool_hint() {
+  case "$1" in
+    tmux)
+      echo "the ide launcher cannot run without it (macOS: brew install tmux; Debian/Ubuntu: sudo apt install tmux)"
+      ;;
+    git)
+      echo "the launcher finds git projects and diffs files with it (macOS: brew install git; Debian/Ubuntu: sudo apt install git)"
+      ;;
+    curl)
+      echo "every vendor installer below downloads with it (macOS: brew install curl; Debian/Ubuntu: sudo apt install curl)"
+      ;;
+    fzf)
+      echo "optional: the project picker falls back to a numbered menu without it (macOS: brew install fzf; Debian/Ubuntu: sudo apt install fzf)"
+      ;;
+    expect)
+      echo "optional: ./e2e.sh drives the interactive tests with it (macOS: it ships with the system; Debian/Ubuntu: sudo apt install expect)"
+      ;;
+    shellcheck)
+      echo "optional: ./test.sh lints the scripts with it (macOS: brew install shellcheck; Debian/Ubuntu: sudo apt install shellcheck)"
+      ;;
+    *)
+      echo "install $1 with your package manager"
+      ;;
+  esac
+}
+
+# system_tools: the prerequisites this project needs on every machine.
+system_tools() {
+  printf '%s\n' \
+    'curl|curl' \
+    'git|git' \
+    'tmux|tmux' \
+    'fzf|fzf' \
+    'expect|expect' \
+    'shellcheck|shellcheck'
+}
+
+# ensure_system_tools: install every system prerequisite with ide-tools
+# before any pane choice is made, so the pane installs that follow can
+# download with curl, the launcher can find git projects, and tmux can
+# start a session at all. The three hard requirements are handled
+# first; the optional three are installed when a recipe exists and only
+# ever produce a warning when they cannot be.
+ensure_system_tools() {
+  local tool
+  for tool in curl git tmux; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      continue
+    fi
+    if [ "$INSTALL_TOOLS" -eq 1 ]; then
+      ensure_tool system "$tool" "$tool" || :
+    else
+      warn_missing "$tool" "$(system_tool_hint "$tool")"
+    fi
+  done
+  for tool in fzf expect shellcheck; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      continue
+    fi
+    if [ "$INSTALL_TOOLS" -eq 1 ]; then
+      ensure_tool system "$tool" "$tool" || :
+    else
+      warn_missing "$tool" "optional: $(system_tool_hint "$tool")"
+    fi
+  done
+  echo "install: system prerequisites ready: $(ready_harnesses "$(system_tools)")"
+  return 0
 }
 
 # ensure_tool KIND NAME BIN: make sure BIN is usable. A tool that is not
@@ -273,10 +351,33 @@ ready_harnesses() {
   done
 }
 
+# ensure_default_spec KIND SPEC: install the tool behind a kept default.
+# SPEC is a catalog name or a custom command; a failure is reported by
+# the caller instead of aborting the prompts, because Enter means "keep
+# what is there", not "I vouch for this tool".
+ensure_default_spec() {
+  local kind="$1" spec="$2" catalog line name base
+  if [ "$kind" = editor ]; then catalog=$(editors); else catalog=$(harnesses); fi
+  line=$(printf '%s\n' "$catalog" | awk -F'|' -v s="$spec" '$1 == s { print; exit }')
+  if [ -n "$line" ]; then
+    name=$(printf '%s' "$line" | cut -d'|' -f1)
+    base=$(printf '%s' "$line" | cut -d'|' -f2- | awk '{ print $1 }')
+  else
+    name="$spec"
+    base=$(printf '%s' "$spec" | awk '{ print $1 }')
+  fi
+  if [ -z "$base" ]; then
+    return 0
+  fi
+  ensure_tool "$kind" "$name" "$base"
+}
+
 # prompt_slot KIND TITLE DEFAULT_SPEC: interactive menu over the catalog.
-# Installed tools are marked; a pick of a missing tool is rejected. Prints
-# the chosen SPEC (catalog name or custom command) on stdout. Enter keeps
-# the default; c) enters a custom command; EOF returns 2 (cancel).
+# Installed tools are marked; a pick of a missing tool is installed on
+# the spot unless --no-install-tools was given. Prints the chosen SPEC
+# (catalog name or custom command) on stdout. Enter keeps the default,
+# installing it when it is not on the machine yet; c) enters a custom
+# command; EOF returns 2 (cancel).
 prompt_slot() {
   local kind="$1" title="$2" default_spec="$3"
   local catalog line name cmd base i ans count
@@ -301,6 +402,8 @@ EOF
   read -r ans || return 2
   case "$ans" in
     '')
+      ensure_default_spec "$kind" "$default_spec" || \
+        echo "install: keeping default $default_spec, which is not installed." >&2
       printf '%s\n' "$default_spec"
       return 0
       ;;
@@ -553,7 +656,9 @@ main() {
     install_file "$SOURCE_DIR/docs/neovim-guide.md" "$GUIDE_DIR/neovim-guide.md" ""
   fi
 
-  # 4) pane defaults: detect installed tools, honour flags, ask on a TTY
+  # 4) system prerequisites, then pane defaults: detect installed
+  # tools, honour flags, ask on a TTY
+  ensure_system_tools
   status=0
   choose_defaults || status=$?
   if [ "$status" -eq 2 ]; then
@@ -587,10 +692,8 @@ main() {
     add_to_path "$BIN_DIR"
   fi
 
-  # 7) prerequisites and unchosen pane defaults
-  ensure_tool system tmux tmux || :
+  # 7) unchosen pane defaults and final checks
   ensure_pane_defaults
-  warn_missing "tmux" "the ide launcher needs it (macOS: brew install tmux; Debian/Ubuntu: sudo apt install tmux)."
   warn_missing "nvim" "the editor pane defaults to it (macOS: brew install neovim; Debian/Ubuntu: sudo apt install neovim)."
   warn_missing "opencode" "the top-right harness defaults to it (curl -fsSL https://opencode.ai/install | bash)."
 

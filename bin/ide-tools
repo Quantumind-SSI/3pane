@@ -1,14 +1,18 @@
 #!/bin/bash
 #
-# ide-tools: install the harnesses and editors the three-pane IDE knows
-# about, so a fresh machine can run "ide" with any catalog tool.
+# ide-tools: install every tool the three-pane IDE needs, so a fresh
+# machine runs "ide" with the editor and harnesses of the user's choice
+# and nothing installed by hand.
 #
-# The catalog mirrors the pane catalogs of the ide launcher:
+# The catalog mirrors the pane catalogs of the ide launcher, plus the
+# system tools the launcher needs and the language runtimes the install
+# methods themselves need:
 #
 #   editors    nvim, vim, helix, emacs, nano, micro
 #   harnesses  opencode, omp, hermes, claude, codex, gemini, aider,
 #              crush, goose
 #   system     tmux, git, curl, expect, fzf, shellcheck
+#   runtimes   node (which ships npm), python3, pipx, brew
 #
 # Usage:
 #   ide-tools list              every entry with its install state
@@ -20,7 +24,24 @@
 #   ide-tools which NAME...     print the binary path of each entry
 #
 # How a method is chosen: every entry has an ordered recipe list. The
-# first recipe whose method is usable on this machine wins:
+# first recipe whose method is usable on this machine wins, where usable
+# means one of two things:
+#
+#   ready       the method's prerequisites are already present (curl for
+#               a vendor installer, Homebrew, npm, pipx, or a system
+#               package manager)
+#   bootstrap   the prerequisites can be installed first without any
+#               manual step: a Node.js runtime tarball into ~/.local,
+#               pipx through pip, or Homebrew through its own vendor
+#               installer (macOS only)
+#
+# A ready method always beats a bootstrap one, and a recipe that fails is
+# followed by the next candidate, so a broken download falls back to the
+# package manager instead of leaving the machine half configured. The
+# bootstrap pass is what keeps a clean machine free of manual steps:
+# picking a Node-based harness installs Node first, and picking an
+# editor that ships no installer script falls back to Homebrew, which
+# installs itself when it is missing.
 #
 #   script    a vendor installer piped into a shell (curl | bash or sh);
 #             installs into a user directory and never needs sudo
@@ -38,6 +59,10 @@
 # directory. System package managers, which prompt for sudo, are used
 # for editors and system tools that ship no installer script.
 #
+# A recipe payload that starts with @darwin or @linux only runs on that
+# operating system, which is how a macOS release tarball declares
+# itself without ever failing on Linux.
+#
 # After an install the binary is looked up on PATH and in the usual
 # install directories (~/.local/bin, ~/bin, ~/.opencode/bin, ~/.bun/bin,
 # ~/.cargo/bin, the Homebrew prefix, /usr/local/bin), because an
@@ -48,10 +73,14 @@
 # Version notes: opencode's /install URL installs OpenCode 1, the line
 # the generated ~/.config/opencode/opencode.jsonc targets; use
 # https://opencode.ai/v2/install or the @opencode/cli npm package for
-# OpenCode 2. gemini-cli now serves enterprise Gemini Code Assist
-# licences (the free tier moved to Antigravity CLI in June 2026).
-# goose's script runs with CONFIGURE=false so it never blocks on
-# interactive questions.
+# OpenCode 2, which now also works on a machine without Node because
+# the npm method bootstraps a runtime first. gemini-cli now serves
+# enterprise Gemini Code Assist licences (the free tier moved to
+# Antigravity CLI in June 2026). goose's script runs with
+# CONFIGURE=false so it never blocks on interactive questions. The
+# Node.js bootstrap pins a version by design: bump it with
+# IDE_TOOLS_NODE_VERSION, or install your own Node and let the npm
+# methods use it as-is.
 #
 # Options:
 #   -h | --help     this message
@@ -62,7 +91,10 @@
 #                          running it
 #   IDE_TOOLS_METHOD=NAME  force one method when the entry offers it
 #                          (script, brew, brew-cask, npm, pipx, apt, dnf,
-#                          pacman, apk)
+#                          pacman, apk); a forced method still gets its
+#                          runtimes bootstrapped first
+#   IDE_TOOLS_NODE_VERSION the Node.js version the runtime bootstrap
+#                          installs into ~/.local (default 22.14.0)
 #
 # Exit status: 0 when every requested entry is installed or was
 # installed successfully, 1 when an entry is unknown or an install
@@ -98,7 +130,11 @@ catalog() {
     'system|curl|curl' \
     'system|expect|expect' \
     'system|fzf|fzf' \
-    'system|shellcheck|shellcheck'
+    'system|shellcheck|shellcheck' \
+    'system|node|node' \
+    'system|python3|python3' \
+    'system|pipx|pipx' \
+    'system|brew|brew'
 }
 
 # name|method|payload, in the order the tool documents its methods.
@@ -106,6 +142,7 @@ catalog() {
 # takes a package name as payload.
 recipes() {
   printf '%s\n' \
+    'nvim|script|@darwin set -e; case "$(uname -m)" in arm64|aarch64) arch=arm64;; x86_64) arch=x86_64;; *) echo "unsupported architecture: $(uname -m)" >&2; exit 1;; esac; mkdir -p "$HOME/.local"; curl -fsSL "https://github.com/neovim/neovim/releases/latest/download/nvim-macos-$arch.tar.gz" | tar -xz -C "$HOME/.local" --strip-components=1' \
     'nvim|brew|neovim' \
     'nvim|apt|neovim' \
     'nvim|dnf|neovim' \
@@ -182,7 +219,24 @@ recipes() {
     'shellcheck|apt|shellcheck' \
     'shellcheck|dnf|ShellCheck' \
     'shellcheck|pacman|shellcheck' \
-    'shellcheck|apk|shellcheck'
+    'shellcheck|apk|shellcheck' \
+    'node|script|set -e; v="${IDE_TOOLS_NODE_VERSION:-22.14.0}"; case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) echo "unsupported OS: $(uname -s)" >&2; exit 1;; esac; case "$(uname -m)" in x86_64|amd64) arch=x64;; aarch64|arm64) arch=arm64;; *) echo "unsupported architecture: $(uname -m)" >&2; exit 1;; esac; mkdir -p "$HOME/.local"; curl -fsSL "https://nodejs.org/dist/v$v/node-v$v-$os-$arch.tar.gz" | tar -xz -C "$HOME/.local" --strip-components=1' \
+    'node|brew|node' \
+    'node|apt|npm' \
+    'node|dnf|npm' \
+    'node|pacman|npm' \
+    'node|apk|npm' \
+    'python3|brew|python3' \
+    'python3|apt|python3' \
+    'python3|dnf|python3' \
+    'python3|pacman|python3' \
+    'python3|apk|python3' \
+    'pipx|script|python3 -m pip install --user pipx || python3 -m pip install --user --break-system-packages pipx' \
+    'pipx|brew|pipx' \
+    'pipx|apt|pipx' \
+    'pipx|dnf|pipx' \
+    'pipx|pacman|pipx' \
+    'brew|script|@darwin NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
 }
 
 usage() {
@@ -214,15 +268,38 @@ resolve_name() {
   printf '%s\n' "$line"
 }
 
-# recipe_lines NAME -> "method|payload" lines in table order.
+# recipe_lines NAME -> "method|payload" lines in table order. The
+# payload keeps every field after the method, so a payload that itself
+# contains pipe characters (curl | tar, for instance) survives intact.
 recipe_lines() {
-  printf '%s\n' "$(recipes)" | awk -F'|' -v n="$1" '$1 == n { print $2 "|" $3 }'
+  printf '%s\n' "$(recipes)" \
+    | awk -F'|' -v n="$1" '$1 == n { line = $0; sub(/^[^|]*\|/, "", line); print line }'
+}
+
+# brew_bin: the brew binary, on PATH or in a directory Homebrew uses
+# that this shell's PATH does not list yet (a fresh Apple Silicon
+# install lands in /opt/homebrew/bin, which the parent PATH only learns
+# about after a new shell starts).
+brew_bin() {
+  local candidate dir
+  if candidate=$(command -v brew 2>/dev/null); then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  for dir in "${HOMEBREW_PREFIX:-/opt/homebrew/bin}" /opt/homebrew/bin \
+    /usr/local/bin "$HOME/.linuxbrew/bin" /home/linuxbrew/.linuxbrew/bin; do
+    if [ -x "$dir/brew" ]; then
+      printf '%s\n' "$dir/brew"
+      return 0
+    fi
+  done
+  return 1
 }
 
 method_ready() {
   case "$1" in
     brew | brew-cask)
-      command -v brew >/dev/null 2>&1
+      brew_bin >/dev/null 2>&1
       ;;
     npm)
       command -v npm >/dev/null 2>&1
@@ -265,33 +342,181 @@ platform_order() {
   esac
 }
 
-# choose_method NAME -> "method|payload", or nothing when no method is
-# usable on this machine. IDE_TOOLS_METHOD wins when offered and ready.
-choose_method() {
-  local name="$1" entry line order forced
+# current_os: "darwin" or "linux", the operating-system tag a recipe
+# marker may name.
+current_os() {
+  case "$(uname -s)" in
+    Darwin) printf 'darwin\n' ;;
+    *) printf 'linux\n' ;;
+  esac
+}
+
+# recipe_os PAYLOAD: "darwin", "linux", or nothing when the recipe runs
+# everywhere. The marker is the first word of the payload.
+recipe_os() {
+  case "$1" in
+    @darwin\ *) printf 'darwin\n' ;;
+    @linux\ *) printf 'linux\n' ;;
+    *) return 0 ;;
+  esac
+}
+
+# payload_command PAYLOAD: the payload with its OS marker removed, so
+# neither the printed plan nor the runner ever sees it.
+payload_command() {
+  case "$1" in
+    @darwin\ * | @linux\ *) printf '%s' "${1#* }" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# ordered_recipes NAME -> "method|payload" lines in the order this
+# machine prefers them: platform order first, then any method the
+# platform list does not rank at all, in table order. A recipe whose OS
+# marker names another operating system is dropped here so the rest of
+# the script never has to think about it.
+ordered_recipes() {
+  local name="$1" entry line method payload os order seen=""
   entry=$(recipe_lines "$name")
-  if [ -z "$entry" ]; then
-    return 1
-  fi
-  if [ -n "${IDE_TOOLS_METHOD:-}" ]; then
-    forced=$(printf '%s\n' "$entry" \
-      | awk -F'|' -v m="$IDE_TOOLS_METHOD" '$1 == m { print; exit }')
-    if [ -n "$forced" ] && method_ready "$IDE_TOOLS_METHOD"; then
-      printf '%s\n' "$forced"
-      return 0
-    fi
-    err "$name offers no '$IDE_TOOLS_METHOD' method usable here"
-    return 1
-  fi
+  [ -n "$entry" ] || return 0
   while IFS= read -r order; do
     [ -n "$order" ] || continue
     line=$(printf '%s\n' "$entry" | awk -F'|' -v m="$order" '$1 == m { print; exit }')
-    if [ -n "$line" ] && method_ready "$order"; then
+    [ -n "$line" ] || continue
+    method=$(printf '%s' "$line" | cut -d'|' -f1)
+    case "$seen" in
+      *"|$method|"*) continue ;;
+    esac
+    payload=$(printf '%s' "$line" | cut -d'|' -f2-)
+    os=$(recipe_os "$payload")
+    if [ -n "$os" ] && [ "$os" != "$(current_os)" ]; then
+      continue
+    fi
+    seen="$seen|$method|"
+    printf '%s\n' "$line"
+  done <<EOF
+$(platform_order)
+EOF
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    method=$(printf '%s' "$line" | cut -d'|' -f1)
+    case "$seen" in
+      *"|$method|"*) continue ;;
+    esac
+    payload=$(printf '%s' "$line" | cut -d'|' -f2-)
+    os=$(recipe_os "$payload")
+    if [ -n "$os" ] && [ "$os" != "$(current_os)" ]; then
+      continue
+    fi
+    seen="$seen|$method|"
+    printf '%s\n' "$line"
+  done <<EOF
+$entry
+EOF
+  return 0
+}
+
+# offered_recipe NAME METHOD -> "method|payload" for that method, or
+# nothing when the entry has no recipe for it on this machine.
+offered_recipe() {
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [ "$(printf '%s' "$line" | cut -d'|' -f1)" = "$2" ]; then
       printf '%s\n' "$line"
       return 0
     fi
   done <<EOF
-$(platform_order)
+$(ordered_recipes "$1")
+EOF
+  return 0
+}
+
+# method_state METHOD -> "ready" when the method can run as it is,
+# "bootstrap" when its runtimes can be installed first, or nothing.
+method_state() {
+  local method="$1"
+  if method_ready "$method"; then
+    printf 'ready\n'
+    return 0
+  fi
+  case "$method" in
+    npm | pipx | brew | brew-cask)
+      if [ "$method" = brew ] || [ "$method" = brew-cask ]; then
+        if [ -z "$(ordered_recipes brew)" ]; then
+          return 1
+        fi
+      fi
+      printf 'bootstrap\n'
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# bootstrap_order: the order the bootstrap pass tries methods in. Node
+# and pipx install into a user directory and never need root, so they
+# come first everywhere. Homebrew only bootstraps itself on macOS: on
+# Linux the brew recipe carries a @darwin marker, ordered_recipes drops
+# it, and the pass never installs a whole package manager for one tool.
+bootstrap_order() {
+  case "$(uname -s)" in
+    Darwin) printf '%s\n' npm brew brew-cask pipx ;;
+    *) printf '%s\n' npm pipx brew brew-cask ;;
+  esac
+}
+
+# method_prereqs METHOD -> the runtime catalog names the method needs
+# installed before it can run.
+method_prereqs() {
+  case "$1" in
+    npm) printf '%s\n' node ;;
+    pipx) printf '%s\n' python3 pipx ;;
+    brew | brew-cask) printf '%s\n' brew ;;
+    *) return 0 ;;
+  esac
+}
+
+# plan_for NAME -> "method|payload" of the recipe that would run: the
+# first ready method in platform order, or failing that the first
+# method whose runtimes can be bootstrapped. Nothing is printed when no
+# method is usable on this machine. IDE_TOOLS_METHOD forces one method
+# when the entry offers it here.
+plan_for() {
+  local name="$1" line method forced
+  forced="${IDE_TOOLS_METHOD:-}"
+  if [ -n "$forced" ]; then
+    line=$(offered_recipe "$name" "$forced")
+    if [ -z "$line" ]; then
+      err "$name offers no '$forced' method usable here"
+      return 1
+    fi
+    printf '%s\n' "$line"
+    return 0
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    method=$(printf '%s' "$line" | cut -d'|' -f1)
+    if [ "$(method_state "$method" || :)" = ready ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done <<EOF
+$(ordered_recipes "$name")
+EOF
+  while IFS= read -r order; do
+    [ -n "$order" ] || continue
+    line=$(offered_recipe "$name" "$order")
+    [ -n "$line" ] || continue
+    method=$(printf '%s' "$line" | cut -d'|' -f1)
+    if [ "$(method_state "$method" || :)" = bootstrap ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done <<EOF
+$(bootstrap_order)
 EOF
   return 0
 }
@@ -300,7 +525,7 @@ command_line() {
   local method="$1" payload="$2"
   case "$method" in
     script)
-      printf '%s' "$payload"
+      printf '%s' "$(payload_command "$payload")"
       ;;
     brew)
       printf 'brew install %s' "$payload"
@@ -336,7 +561,7 @@ run_method() {
   local method="$1" payload="$2"
   case "$method" in
     script)
-      bash -c "$payload"
+      bash -c "$(payload_command "$payload")"
       ;;
     brew)
       brew install "$payload"
@@ -383,8 +608,8 @@ find_binary() {
     printf '%s\n' "$path"
     return 0
   fi
-  for dir in "$HOME/.local/bin" "$HOME/bin" "$HOME/.opencode/bin" \
-    "$HOME/.bun/bin" "$HOME/.cargo/bin" \
+  for dir in "$HOME/.local/bin" "$HOME/bin" "$HOME/go/bin" \
+    "$HOME/.opencode/bin" "$HOME/.bun/bin" "$HOME/.cargo/bin" \
     "${HOMEBREW_PREFIX:-/opt/homebrew/bin}" /usr/local/bin; do
     if [ -x "$dir/$base" ]; then
       printf '%s\n' "$dir/$base"
@@ -396,7 +621,33 @@ find_binary() {
 
 # ----------------------------------------------------------------- actions
 
-# print_plan NAME -> 0 when a method is usable; prints the command.
+# print_prereq_plan METHOD PREFIX: the runtimes a method installs
+# first, one line each, indented under the plan that needs them. Lines
+# go to stderr so an ensure caller's stdout still carries nothing but
+# the resolved binary path.
+print_prereq_plan() {
+  local method="$1" prefix="$2" rt sub rtmethod rtpayload
+  for rt in $(method_prereqs "$method"); do
+    if find_binary "$rt" >/dev/null 2>&1; then
+      continue
+    fi
+    # A runtime is planned and installed with its own best method, never
+    # with the method that was forced for the entry that needs it.
+    sub=$(IDE_TOOLS_METHOD='' plan_for "$rt") || continue
+    if [ -z "$sub" ]; then
+      continue
+    fi
+    rtmethod=$(printf '%s' "$sub" | cut -d'|' -f1)
+    rtpayload=$(printf '%s' "$sub" | cut -d'|' -f2-)
+    printf '%s%s (%s): %s\n' "$prefix" "$rt" "$rtmethod" \
+      "$(command_line "$rtmethod" "$rtpayload")" >&2
+    print_prereq_plan "$rtmethod" "$prefix  "
+  done
+  return 0
+}
+
+# print_plan NAME -> 0 when a method is usable; prints the command and
+# any runtime it installs first.
 print_plan() {
   local name="$1" entry bin line method payload found
   entry=$(resolve_name "$name") || return 1
@@ -406,7 +657,7 @@ print_plan() {
     printf '%s is already installed (%s); nothing to do\n' "$name" "$found"
     return 0
   fi
-  line=$(choose_method "$name") || return 1
+  line=$(plan_for "$name") || return 1
   if [ -z "$line" ]; then
     err "no install method for $name is usable on this machine"
     return 1
@@ -414,34 +665,50 @@ print_plan() {
   method=$(printf '%s' "$line" | cut -d'|' -f1)
   payload=$(printf '%s' "$line" | cut -d'|' -f2-)
   printf '%s (%s): %s\n' "$name" "$method" "$(command_line "$method" "$payload")"
+  print_prereq_plan "$method" '  needs '
+  return 0
 }
 
-# ensure_one NAME FORCE -> resolves binary path on stdout.
-ensure_one() {
-  local name="$1" force="$2" entry bin line method payload found
-  entry=$(resolve_name "$name") || return 1
-  bin=$(printf '%s' "$entry" | cut -d'|' -f3)
-  name=$(printf '%s' "$entry" | cut -d'|' -f2)
-  if found=$(find_binary "$bin"); then
-    if [ "$force" -eq 0 ]; then
-      log "ok: $name is installed ($found)"
-      printf '%s\n' "$found"
-      return 0
+# ensure_prereqs METHOD: install the runtimes a method needs and put
+# each one's directory on PATH, because a fresh install cannot change
+# the PATH of this process, let alone of the caller's shell.
+ensure_prereqs() {
+  local method="$1" rt path dir
+  for rt in $(method_prereqs "$method"); do
+    if find_binary "$rt" >/dev/null 2>&1; then
+      continue
+    fi
+    log "installing $rt first, because the $method method needs it"
+    # The runtime picks its own best method: a forced method belongs to
+    # the entry that needs the runtime, not to the runtime itself.
+    if ! path=$(IDE_TOOLS_METHOD='' ensure_one "$rt" 0 | tail -n 1) || [ -z "$path" ]; then
+      err "could not install $rt, which the $method method needs"
+      return 1
+    fi
+    dir=$(dirname "$path")
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) PATH="$dir:$PATH"; export PATH ;;
+    esac
+  done
+  return 0
+}
+
+# run_recipe NAME BIN METHOD PAYLOAD -> binary path on stdout. Returns
+# 1 when the method failed or left no binary behind, so the caller can
+# fall back to the next recipe.
+run_recipe() {
+  local name="$1" bin="$2" method="$3" payload="$4" found brew dir
+  log "installing $name with $method: $(command_line "$method" "$payload")"
+  if [ "$method" = brew ] || [ "$method" = brew-cask ]; then
+    if brew=$(brew_bin); then
+      dir=$(dirname "$brew")
+      case ":$PATH:" in
+        *":$dir:"*) ;;
+        *) PATH="$dir:$PATH"; export PATH ;;
+      esac
     fi
   fi
-  line=$(choose_method "$name") || return 1
-  if [ -z "$line" ]; then
-    err "no install method for $name is usable on this machine"
-    return 1
-  fi
-  method=$(printf '%s' "$line" | cut -d'|' -f1)
-  payload=$(printf '%s' "$line" | cut -d'|' -f2-)
-  if [ "${IDE_TOOLS_DRY_RUN:-0}" = "1" ]; then
-    log "dry run: would install $name ($method): $(command_line "$method" "$payload")"
-    printf '%s\n' "${found:-}"
-    return 0
-  fi
-  log "installing $name with $method: $(command_line "$method" "$payload")"
   if ! run_method "$method" "$payload"; then
     err "$name install with $method failed"
     return 1
@@ -453,6 +720,81 @@ ensure_one() {
     return 0
   fi
   err "$name install reported success but $bin was not found on PATH"
+  return 1
+}
+
+# ensure_one NAME FORCE -> resolves binary path on stdout.
+ensure_one() {
+  local name="$1" force="$2" entry bin found line method payload order forced
+  entry=$(resolve_name "$name") || return 1
+  bin=$(printf '%s' "$entry" | cut -d'|' -f3)
+  name=$(printf '%s' "$entry" | cut -d'|' -f2)
+  if found=$(find_binary "$bin"); then
+    if [ "$force" -eq 0 ]; then
+      log "ok: $name is installed ($found)"
+      printf '%s\n' "$found"
+      return 0
+    fi
+  fi
+  line=$(plan_for "$name") || return 1
+  if [ -z "$line" ]; then
+    err "no install method for $name is usable on this machine"
+    return 1
+  fi
+  method=$(printf '%s' "$line" | cut -d'|' -f1)
+  payload=$(printf '%s' "$line" | cut -d'|' -f2-)
+  if [ "${IDE_TOOLS_DRY_RUN:-0}" = "1" ]; then
+    log "dry run: would install $name ($method): $(command_line "$method" "$payload")"
+    print_prereq_plan "$method" 'dry run: would first install '
+    printf '%s\n' "${found:-}"
+    return 0
+  fi
+  forced="${IDE_TOOLS_METHOD:-}"
+  if [ -n "$forced" ]; then
+    if ! ensure_prereqs "$method"; then
+      err "could not install the runtimes the $method method needs for $name"
+      return 1
+    fi
+    run_recipe "$name" "$bin" "$method" "$payload"
+    return "$?"
+  fi
+  # Pass 1: a method whose prerequisites are already installed. A ready
+  # method always wins, so a machine with npm never bootstraps Node.
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    method=$(printf '%s' "$line" | cut -d'|' -f1)
+    if [ "$(method_state "$method" || :)" = ready ]; then
+      payload=$(printf '%s' "$line" | cut -d'|' -f2-)
+      if run_recipe "$name" "$bin" "$method" "$payload"; then
+        return 0
+      fi
+    fi
+  done <<EOF
+$(ordered_recipes "$name")
+EOF
+  # Pass 2: a method whose runtimes are installed first. This is what
+  # keeps a clean machine free of manual steps: a Node-based harness
+  # installs Node, and an editor with no installer script of its own
+  # falls back to Homebrew, which installs itself when it is missing.
+  while IFS= read -r order; do
+    [ -n "$order" ] || continue
+    line=$(offered_recipe "$name" "$order")
+    [ -n "$line" ] || continue
+    method=$(printf '%s' "$line" | cut -d'|' -f1)
+    if [ "$(method_state "$method" || :)" != bootstrap ]; then
+      continue
+    fi
+    payload=$(printf '%s' "$line" | cut -d'|' -f2-)
+    if ! ensure_prereqs "$method"; then
+      continue
+    fi
+    if run_recipe "$name" "$bin" "$method" "$payload"; then
+      return 0
+    fi
+  done <<EOF
+$(bootstrap_order)
+EOF
+  err "could not install $name with any usable method"
   return 1
 }
 
