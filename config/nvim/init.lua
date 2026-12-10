@@ -76,7 +76,9 @@ local function refresh_dir_listing()
   vim.b.ide_dir_snap = snap
   if prev == nil or prev == snap then return end
   local line_text = vim.fn.getline(".")
-  vim.cmd("keepalt silent! edit")
+  -- The netrw buffer name can be empty, so re-edit by directory path,
+  -- not by "edit" with no argument, which would silently do nothing.
+  vim.cmd("keepalt silent! edit " .. vim.fn.fnameescape(dir))
   if line_text ~= "" then
     vim.fn.search("\\V" .. vim.fn.escape(line_text, "\\"), "cW")
   end
@@ -121,6 +123,9 @@ vim.api.nvim_create_user_command("IdeDiff", function()
   end
   vim.cmd("rightbelow vnew")
   local scratch = vim.api.nvim_get_current_buf()
+  -- Track the scratch buffer by number: nvim_buf_set_name expands relative
+  -- names to absolute paths, so name matching is unreliable here.
+  vim.t.ide_diff_scratch = scratch
   pcall(vim.api.nvim_buf_set_name, scratch, HEAD_PREFIX .. rel)
   vim.bo[scratch].buftype = "nofile"
   vim.bo[scratch].swapfile = false
@@ -137,12 +142,13 @@ end, {})
 -- Close the diff view and the scratch buffer.
 vim.api.nvim_create_user_command("IdeDiffOff", function()
   vim.cmd("diffoff!")
+  local scratch = vim.t.ide_diff_scratch
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
-    if vim.startswith(name, HEAD_PREFIX) then
+    if scratch and vim.api.nvim_win_get_buf(win) == scratch then
       vim.api.nvim_win_close(win, false)
     end
   end
+  vim.t.ide_diff_scratch = nil
 end, {})
 
 -- 4) User guide -------------------------------------------------------------

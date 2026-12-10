@@ -9,8 +9,11 @@
 #   4. file-presence and permission checks on everything installed
 #   5. JSON validation of the generated opencode.jsonc (python3 or node)
 #   6. a smoke test of the installed ide launcher (ide --tools)
-#   7. an idempotency check: a second install run must exit 0
-#   8. an em dash scan of first-party files (skills/ is third-party content
+#   7. ide-tools checks: list, plan, dry run, an ensure no-op for an
+#      installed tool, unknown-name rejection, and the
+#      --no-install-tools refusal to fetch a missing tool
+#   8. an idempotency check: a second install run must exit 0
+#   9. an em dash scan of first-party files (skills/ is third-party content
 #      and is excluded)
 #
 # Exits 0 only when every check passes.
@@ -45,7 +48,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-SCRIPTS="install.sh bin/ide bin/ide-focus bin/ide-mouse opencode/maintenance/compact-event-store.sh extras/mlx/mlx-serve extras/mlx/mlx-bench"
+SCRIPTS="install.sh bin/ide bin/ide-focus bin/ide-mouse bin/ide-tools opencode/maintenance/compact-event-store.sh extras/mlx/mlx-serve extras/mlx/mlx-bench"
 
 echo "== 1. syntax =="
 for script in $SCRIPTS; do
@@ -78,11 +81,28 @@ done
 echo "== 2. shellcheck =="
 if command -v shellcheck >/dev/null 2>&1; then
   for script in $SCRIPTS; do
-    if [ -f "$ROOT/$script" ] && shellcheck -S warning "$ROOT/$script"; then
-      ok "shellcheck $script"
-    else
-      fail "shellcheck: $script"
+    if [ ! -f "$ROOT/$script" ]; then
+      fail "missing: $script"
+      continue
     fi
+    # shellcheck only parses sh/bash/dash/ksh; python and zsh scripts
+    # are checked by their own tools (step 1 parses the python ones)
+    # are checked by their own tools (step 1 parses the python ones).
+    case "$(head -1 "$ROOT/$script")" in
+      *python*)
+        echo "skip: shellcheck does not parse python ($script)"
+        ;;
+      */zsh)
+        echo "skip: shellcheck does not parse zsh ($script)"
+        ;;
+      *)
+        if shellcheck -S warning "$ROOT/$script"; then
+          ok "shellcheck $script"
+        else
+          fail "shellcheck: $script"
+        fi
+        ;;
+    esac
   done
 else
   echo "skip: shellcheck not installed (macOS: brew install shellcheck; Debian/Ubuntu: sudo apt install shellcheck)"
@@ -99,7 +119,7 @@ else
 fi
 
 echo "== 4. installed files =="
-INSTALLED=".local/bin/ide .local/bin/ide-focus .local/bin/ide-mouse .tmux.conf .config/nvim/init.lua .config/opencode/opencode.jsonc .config/opencode/package.json .config/opencode/package-lock.json .config/opencode/maintenance/compact-event-store.sh .local/share/ide-three-pane/docs/neovim-guide.md .config/opencode/skills/turnstile-spin/SKILL.md .config/opencode/skills/cloudflare/SKILL.md"
+INSTALLED=".local/bin/ide .local/bin/ide-focus .local/bin/ide-mouse .local/bin/ide-tools .tmux.conf .config/nvim/init.lua .config/opencode/opencode.jsonc .config/opencode/package.json .config/opencode/package-lock.json .config/opencode/maintenance/compact-event-store.sh .local/share/ide-three-pane/docs/neovim-guide.md .config/opencode/skills/turnstile-spin/SKILL.md .config/opencode/skills/cloudflare/SKILL.md"
 for file in $INSTALLED; do
   if [ -f "$TEST_HOME/$file" ]; then
     ok "present: $file"
@@ -107,7 +127,7 @@ for file in $INSTALLED; do
     fail "missing after install: $file"
   fi
 done
-for file in .local/bin/ide .local/bin/ide-focus .local/bin/ide-mouse; do
+for file in .local/bin/ide .local/bin/ide-focus .local/bin/ide-mouse .local/bin/ide-tools; do
   if [ -x "$TEST_HOME/$file" ]; then
     ok "executable: $file"
   else
@@ -158,7 +178,7 @@ fi
 
 echo "== 8. pane default flags write the ide launcher config =="
 FLAG_HOME="$(mktemp -d "${TMPDIR:-/tmp}/ide-test-flags.XXXXXX")"
-if HOME="$FLAG_HOME" bash "$ROOT/install.sh" --editor nvim --top omp --bottom hermes --no-path >"$TEST_LOG" 2>&1; then
+if HOME="$FLAG_HOME" bash "$ROOT/install.sh" --editor nvim --top omp --bottom hermes --no-install-tools --no-path >"$TEST_LOG" 2>&1; then
   ok "install.sh with pane default flags exit 0"
   for expected in "EDITOR=nvim" "TOP=omp" "BOTTOM=hermes"; do
     if grep -qx "$expected" "$FLAG_HOME/.config/ide/config"; then
@@ -212,7 +232,77 @@ else
   ok "unknown --top value exits non-zero"
 fi
 
-echo "== 11. idempotency =="
+echo "== 11. ide-tools installs the tool catalog =="
+TOOLS="$TEST_HOME/.local/bin/ide-tools"
+if [ -x "$TOOLS" ]; then
+  ok "ide-tools installed and executable"
+else
+  fail "ide-tools missing after install"
+fi
+if "$TOOLS" list >"$TEST_LOG" 2>&1 && grep -q "opencode" "$TEST_LOG"; then
+  ok "ide-tools list prints the catalog"
+else
+  fail "ide-tools list failed; log follows:"
+  cat "$TEST_LOG"
+fi
+if "$TOOLS" plan crush >"$TEST_LOG" 2>&1 && grep -q "crush" "$TEST_LOG"; then
+  ok "ide-tools plan prints a recipe without running it"
+else
+  fail "ide-tools plan crush failed; log follows:"
+  cat "$TEST_LOG"
+fi
+if IDE_TOOLS_DRY_RUN=1 "$TOOLS" ensure crush >"$TEST_LOG" 2>&1; then
+  if grep -qi "dry run" "$TEST_LOG"; then
+    ok "ide-tools dry run reports the planned install"
+  else
+    fail "ide-tools dry run printed no plan; log follows:"
+    cat "$TEST_LOG"
+  fi
+else
+  fail "ide-tools dry run failed; log follows:"
+  cat "$TEST_LOG"
+fi
+if "$TOOLS" plan no-such-tool >"$TEST_LOG" 2>&1; then
+  fail "ide-tools plan should reject an unknown tool"
+else
+  ok "ide-tools plan rejects an unknown tool"
+fi
+if "$TOOLS" known crush >/dev/null 2>&1; then
+  ok "ide-tools known accepts a catalog name"
+else
+  fail "ide-tools known rejected a catalog name"
+fi
+if "$TOOLS" known no-such-tool >/dev/null 2>&1; then
+  fail "ide-tools known should reject an unknown tool"
+else
+  ok "ide-tools known rejects an unknown tool"
+fi
+if command -v tmux >/dev/null 2>&1; then
+  if "$TOOLS" ensure tmux >"$TEST_LOG" 2>&1 && grep -q "installed" "$TEST_LOG"; then
+    ok "ide-tools ensure is a no-op for an installed tool"
+  else
+    fail "ide-tools ensure tmux failed; log follows:"
+    cat "$TEST_LOG"
+  fi
+else
+  echo "skip: tmux not installed, cannot test the ensure no-op path"
+fi
+
+echo "== 12. --no-install-tools keeps the installer hermetic =="
+if command -v crush >/dev/null 2>&1; then
+  echo "skip: crush is installed, cannot test the missing-tool rejection"
+elif HOME="$FLAG_HOME" bash "$ROOT/install.sh" --top crush --no-install-tools --no-nvim --no-tmux --no-opencode --no-path --no-pick >"$TEST_LOG" 2>&1; then
+  fail "--top crush --no-install-tools should exit non-zero when crush is missing"
+else
+  if grep -q "ide-tools install crush" "$TEST_LOG"; then
+    ok "missing tool is reported with its manual install command"
+  else
+    fail "missing-tool report did not mention ide-tools; log follows:"
+    cat "$TEST_LOG"
+  fi
+fi
+
+echo "== 13. idempotency =="
 if HOME="$TEST_HOME" bash "$ROOT/install.sh" >"$TEST_LOG" 2>&1; then
   if grep -q "up to date" "$TEST_LOG"; then
     ok "second run exits 0 and reports up to date"
@@ -225,7 +315,7 @@ else
   cat "$TEST_LOG"
 fi
 
-echo "== 12. em dash scan (first-party files) =="
+echo "== 14. em dash scan (first-party files) =="
 # printf with octal escapes: bash 3.2 (macOS default) does not support \u escapes.
 EMDASH="$(printf '\342\200\224')"
 if grep -rl "$EMDASH" "$ROOT" 2>/dev/null | grep -v "/skills/" >"$TEST_LOG"; then

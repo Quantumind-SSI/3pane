@@ -16,6 +16,8 @@
 # A SPEC is a catalog name (see --tools) or a full command, e.g. "hx",
 # "hx .", "emacs -nw .", "codex", "aider --model sonnet". Only terminal
 # programs can run inside a pane; GUI editors open outside tmux instead.
+# A requested tool that is not installed yet is installed with ide-tools
+# (see --tools); pass --no-install-tools to report the gap instead.
 # Agent edits show up live in the editor pane (nvim: :IdeDiff shows the
 # change against git HEAD; vim: autoread + checktime).
 #
@@ -33,6 +35,7 @@ CONFIG_DIR="$HOME/.config/ide"
 CONFIG_FILE="$CONFIG_DIR/config"
 MEMORY_FILE="$CONFIG_DIR/dirs"
 MAX_DEPTH=4
+NO_INSTALL_TOOLS=0
 
 editors() {
   printf '%s\n' \
@@ -79,7 +82,11 @@ usage() {
     "  ide --tools               list known editors and harnesses" \
     "  ide --list                list every git repo discovered under ~" \
     "" \
+    "  --no-install-tools        never install a missing tool; report it" \
+    "" \
     "SPEC is a catalog name from --tools or a command (\"hx .\", \"codex\")." \
+    "A requested tool that is not installed is installed automatically" \
+    "with ide-tools, unless --no-install-tools is given." \
     "Layout: editor left, harness A top right, harness B bottom right." \
     "Move: mouse click, or Ctrl-b then h/j/k/l, N/E/O, or ide-focus <tool>." \
     "Live: agent edits appear in the editor pane; nvim adds :IdeDiff."
@@ -105,28 +112,81 @@ EOF
   done <<EOF
 $(harnesses)
 EOF
+  printf 'install a missing tool: ide-tools install NAME (or: ide --no-install-tools)\n'
 }
 
-# check_cmd "name|command": fail unless the binary exists.
-check_cmd() {
-  local cmd base name
-  name=$(printf '%s' "$1" | cut -d'|' -f1)
-  cmd=$(printf '%s' "$1" | cut -d'|' -f2-)
-  base=$(printf '%s' "$cmd" | awk '{ print $1 }')
-  if ! command -v "$base" >/dev/null 2>&1; then
-    echo "ide: '$name' needs '$base', which is not installed." >&2
-    echo "ide: run 'ide --tools' for alternatives, or install $base." >&2
+# ide_tools_bin: locate the ide-tools helper installed beside this
+# script, on PATH, or through the IDE_TOOLS environment variable.
+ide_tools_bin() {
+  local cand
+  if [ -n "${IDE_TOOLS:-}" ] && [ -x "${IDE_TOOLS}" ]; then
+    printf '%s\n' "$IDE_TOOLS"
+    return 0
+  fi
+  cand="$(dirname "$0")/ide-tools"
+  if [ -x "$cand" ]; then
+    printf '%s\n' "$cand"
+    return 0
+  fi
+  if command -v ide-tools >/dev/null 2>&1; then
+    command -v ide-tools
+    return 0
+  fi
+  return 1
+}
+
+# ensure_tool KIND NAME BASE: make sure BASE is usable, installing the
+# tool with ide-tools when a recipe exists and auto-install is enabled.
+# The install directory is prepended to PATH so the session that is
+# about to start finds the binary.
+ensure_tool() {
+  local kind="$1" name="$2" base="$3" tools path dir
+  if command -v "$base" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$NO_INSTALL_TOOLS" -eq 1 ]; then
+    echo "ide: $kind '$name' needs '$base', which is not installed." >&2
+    if tools=$(ide_tools_bin) && "$tools" known "$name" >/dev/null 2>&1; then
+      echo "ide: install it with: ide-tools install $name" >&2
+    else
+      echo "ide: run 'ide --tools' for known tools." >&2
+    fi
     return 1
   fi
+  if ! tools=$(ide_tools_bin); then
+    echo "ide: $kind '$name' needs '$base', which is not installed." >&2
+    echo "ide: re-run ./install.sh to get ide-tools, which can install it." >&2
+    return 1
+  fi
+  if ! "$tools" known "$name" >/dev/null 2>&1; then
+    echo "ide: $kind '$name' needs '$base', which is not installed." >&2
+    echo "ide: run 'ide --tools' for known tools." >&2
+    return 1
+  fi
+  echo "ide: '$base' is not installed; installing $name with ide-tools." >&2
+  if path=$("$tools" ensure "$name" | tail -n 1) && [ -n "$path" ]; then
+    dir=$(dirname "$path")
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) PATH="$dir:$PATH"; export PATH ;;
+    esac
+    return 0
+  fi
+  echo "ide: could not install $name." >&2
+  return 1
 }
 
-# resolve_spec SPEC editor|harness -> "name|command", validated.
+# resolve_spec SPEC editor|harness -> "name|command", validated. A tool
+# that is not installed yet is installed with ide-tools unless
+# --no-install-tools was given.
 resolve_spec() {
-  local spec="$1" kind="$2" catalog line base
+  local spec="$1" kind="$2" catalog line base name
   if [ "$kind" = editor ]; then catalog=$(editors); else catalog=$(harnesses); fi
   line=$(printf '%s\n' "$catalog" | awk -F'|' -v s="$spec" '$1 == s { print; exit }')
   if [ -n "$line" ]; then
-    check_cmd "$line" || return 1
+    name=$(printf '%s' "$line" | cut -d'|' -f1)
+    base=$(printf '%s' "$line" | cut -d'|' -f2- | awk '{ print $1 }')
+    ensure_tool "$kind" "$name" "$base" || return 1
     printf '%s\n' "$line"
     return 0
   fi
@@ -135,11 +195,7 @@ resolve_spec() {
     echo "ide: empty $kind command." >&2
     return 1
   fi
-  if ! command -v "$base" >/dev/null 2>&1; then
-    echo "ide: $kind '$spec' needs '$base', which is not installed." >&2
-    echo "ide: run 'ide --tools' for known tools." >&2
-    return 1
-  fi
+  ensure_tool "$kind" "$base" "$base" || return 1
   printf '%s|%s\n' "$base" "$spec"
 }
 
@@ -322,7 +378,8 @@ EOF
   read -r ans || return 2
   case "$ans" in
     '')
-      check_cmd "$current" || return 1
+      ensure_tool "$kind" "$cur_name" \
+        "$(printf '%s' "$current" | cut -d'|' -f2- | awk '{ print $1 }')" || return 1
       printf '%s\n' "$current"
       return 0
       ;;
@@ -342,14 +399,15 @@ EOF
     return 1
   fi
   ans=$(printf '%s\n' "$catalog" | sed -n "${ans}p")
-  check_cmd "$ans" || return 1
+  ensure_tool "$kind" "$(printf '%s' "$ans" | cut -d'|' -f1)" \
+    "$(printf '%s' "$ans" | cut -d'|' -f2- | awk '{ print $1 }')" || return 1
   printf '%s\n' "$ans"
 }
 
 # slot_current editor|top|bottom editor|harness builtin-name -> name|command.
 slot_current() {
   local slot="$1" kind="$2" builtin="$3" mem="$4"
-  local raw key
+  local raw key mem_name mem_base
   case "$slot" in
     editor) raw="${IDE_EDITOR:-}"; key="EDITOR" ;;
     top) raw="${IDE_TOP:-}"; key="TOP" ;;
@@ -361,7 +419,9 @@ slot_current() {
   fi
   if [ -n "$mem" ]; then
     printf '%s\n' "$mem"
-    check_cmd "$mem" || return 1
+    mem_name=$(printf '%s' "$mem" | cut -d'|' -f1)
+    mem_base=$(printf '%s' "$mem" | cut -d'|' -f2- | awk '{ print $1 }')
+    ensure_tool "$kind" "$mem_name" "$mem_base" || return 1
     return 0
   fi
   raw=$(config_value "$key")
@@ -464,6 +524,12 @@ main() {
         ;;
       --pick)
         pick_flag=1
+        ;;
+      --no-install-tools)
+        NO_INSTALL_TOOLS=1
+        ;;
+      --install-tools)
+        NO_INSTALL_TOOLS=0
         ;;
       --forget)
         forget=1
