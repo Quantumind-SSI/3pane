@@ -38,7 +38,8 @@ set -euo pipefail
 readonly DATA_DIR="${HOME}/.local/share/opencode"
 readonly DB="${DATA_DIR}/opencode.db"
 readonly WORK="${DATA_DIR}/opencode.db.compact-work"
-readonly STAMP="$(date +%Y%m%d-%H%M%S)"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+readonly STAMP
 readonly BACKUP="${DATA_DIR}/opencode.db.backup-${STAMP}"
 
 # Every superseded-snapshot rule lives here. Each entry is TYPE:JSON_ID_PATH.

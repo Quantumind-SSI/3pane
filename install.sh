@@ -4,6 +4,7 @@
 #
 # Installs:
 #   bin/ide, ide-focus, ide-mouse   -> $BIN_DIR        (default ~/.local/bin)
+#   bin/ide-tools                   -> $BIN_DIR
 #   config/tmux.conf                -> ~/.tmux.conf
 #   config/nvim/init.lua            -> ~/.config/nvim/init.lua
 #   docs/neovim-guide.md            -> ~/.local/share/ide-three-pane/docs/
@@ -17,7 +18,16 @@
 # emacs, nano, micro) are detected, reported, and offered for the three
 # panes. Interactive runs ask which to use and write the choices to
 # ~/.config/ide/config as defaults for the ide launcher; non-interactive
-# runs honour --editor/--top/--bottom and otherwise skip.
+# runs honour --editor/--top/--bottom and otherwise install the builtin
+# defaults for the slots nothing selected (nvim / opencode / omp).
+#
+# Tool installation: a pane tool that is not installed yet is installed
+# during setup with bin/ide-tools, which prefers vendor installers that
+# need no root (curl | bash) and falls back to Homebrew, npm, pipx, or a
+# system package manager. A picked or flagged tool is therefore usable
+# when the first session starts. tmux is always ensured because the
+# launcher cannot run without it. Pass --no-install-tools to report the
+# gap with the manual install command instead of fetching anything.
 #
 # Options:
 #   --bin-dir DIR   install the bin scripts into DIR (default ~/.local/bin)
@@ -28,6 +38,9 @@
 #   --no-tmux       skip the tmux config
 #   --no-path       never touch any shell rc file
 #   --no-pick       skip the interactive pane selection (flags still apply)
+#   --no-install-tools  never install a missing harness or editor; report
+#                   the gap with the manual install command instead
+#   --install-tools install missing tools automatically (the default)
 #   --editor SPEC   default for the left pane, e.g. "nvim" or "hx ."
 #   --top SPEC      default for the top-right pane, e.g. "opencode"
 #   --bottom SPEC   default for the bottom-right pane, e.g. "hermes"
@@ -47,6 +60,7 @@ DO_NVIM=1
 DO_TMUX=1
 DO_PATH=1
 DO_PICK=1
+INSTALL_TOOLS=1
 EDITOR_SPEC=""
 TOP_SPEC=""
 BOTTOM_SPEC=""
@@ -62,7 +76,7 @@ IDE_CONFIG_FILE="$IDE_CONFIG_DIR/config"
 TMP_JSON=""
 
 usage() {
-  sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR > 1 { if (/^set -eu$/) exit; sub(/^# ?/, ""); print }' "$0"
 }
 
 cleanup() {
@@ -134,6 +148,48 @@ warn_missing() {
   fi
 }
 
+# ensure_tool KIND NAME BIN: make sure BIN is usable. A tool that is not
+# installed yet is installed with ide-tools (unless --no-install-tools
+# was given), and the install directory is prepended to PATH so the
+# rest of this run can find the binary. Returns 1 when the tool is
+# still missing afterwards.
+ensure_tool() {
+  local kind="$1" name="$2" bin="$3" path dir
+  if command -v "$bin" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$INSTALL_TOOLS" -eq 1 ] && [ -x "$BIN_DIR/ide-tools" ] \
+    && "$BIN_DIR/ide-tools" known "$name" >/dev/null 2>&1; then
+    echo "install: $name is not installed; installing it now with ide-tools." >&2
+    if path=$("$BIN_DIR/ide-tools" ensure "$name" | tail -n 1) && [ -n "$path" ]; then
+      dir=$(dirname "$path")
+      case ":$PATH:" in
+        *":$dir:"*) ;;
+        *) PATH="$dir:$PATH"; export PATH ;;
+      esac
+      return 0
+    fi
+    echo "install: ide-tools could not install $name." >&2
+    return 1
+  fi
+  echo "install: $kind '$name' needs '$bin', which is not installed." >&2
+  if [ -x "$BIN_DIR/ide-tools" ]; then
+    if "$BIN_DIR/ide-tools" known "$name" >/dev/null 2>&1; then
+      echo "install: install it with: ide-tools install $name" >&2
+    else
+      echo "install: '$name' is not in the ide-tools catalog; run 'ide-tools list'." >&2
+    fi
+  fi
+  return 1
+}
+
+# ide config helpers: set_ide_config writes a line; config_get reads one.
+config_get() {
+  [ -f "$IDE_CONFIG_FILE" ] || return 0
+  awk -F= -v k="$1" '$1 == k { v=$0; sub(/^[^=]*=/, "", v); print v; exit }' \
+    "$IDE_CONFIG_FILE"
+}
+
 # add_to_path BIN_DIR: append a guarded PATH entry to the shell rc when
 # BIN_DIR is not already on PATH. Unknown shells get a manual instruction.
 add_to_path() {
@@ -185,18 +241,16 @@ harnesses() {
     'goose|goose'
 }
 
-# resolve_spec SPEC editor|harness: fail unless SPEC is a catalog name or a
-# command whose binary exists.
+# resolve_spec SPEC editor|harness: fail unless SPEC is a catalog name or
+# a command whose binary exists. A missing catalog tool is installed on
+# the spot with ide-tools unless --no-install-tools was given.
 resolve_spec() {
   local spec="$1" kind="$2" catalog line base
   if [ "$kind" = editor ]; then catalog=$(editors); else catalog=$(harnesses); fi
   line=$(printf '%s\n' "$catalog" | awk -F'|' -v s="$spec" '$1 == s { print; exit }')
   if [ -n "$line" ]; then
     base=$(printf '%s' "$line" | cut -d'|' -f2- | awk '{ print $1 }')
-    if ! command -v "$base" >/dev/null 2>&1; then
-      echo "install: $kind '$spec' needs '$base', which is not installed." >&2
-      return 1
-    fi
+    ensure_tool "$kind" "$spec" "$base" || return 1
     return 0
   fi
   base=$(printf '%s' "$spec" | awk '{ print $1 }')
@@ -204,10 +258,7 @@ resolve_spec() {
     echo "install: empty $kind command." >&2
     return 1
   fi
-  if ! command -v "$base" >/dev/null 2>&1; then
-    echo "install: $kind '$spec' needs '$base', which is not installed." >&2
-    return 1
-  fi
+  ensure_tool "$kind" "$base" "$base" || return 1
 }
 
 # ready_harnesses NAME...: print the catalog entries whose binary exists.
@@ -257,10 +308,11 @@ EOF
       printf 'command> ' >&2
       read -r ans || return 2
       base=$(printf '%s' "$ans" | awk '{ print $1 }')
-      if [ -z "$base" ] || ! command -v "$base" >/dev/null 2>&1; then
-        echo "install: '$base' is not installed." >&2
+      if [ -z "$base" ]; then
+        echo "install: empty command." >&2
         return 1
       fi
+      ensure_tool "$kind" "$base" "$base" || return 1
       printf '%s\n' "$ans"
       return 0
       ;;
@@ -277,8 +329,10 @@ EOF
   line=$(printf '%s\n' "$catalog" | sed -n "${ans}p")
   base=$(printf '%s' "$line" | cut -d'|' -f2- | awk '{ print $1 }')
   if ! command -v "$base" >/dev/null 2>&1; then
-    echo "install: $base is not installed; pick an installed tool or c for custom." >&2
-    return 1
+    if ! ensure_tool "$kind" "$(printf '%s' "$line" | cut -d'|' -f1)" "$base"; then
+      echo "install: pick an installed tool, or re-run without --no-install-tools." >&2
+      return 1
+    fi
   fi
   printf '%s\n' "$(printf '%s' "$line" | cut -d'|' -f1)"
 }
@@ -333,6 +387,26 @@ choose_defaults() {
       set_ide_config "BOTTOM" "$spec"
     fi
   fi
+}
+
+# ensure_pane_defaults: a non-interactive install with no flags leaves
+# every slot unset, so the ide launcher falls back to its builtins
+# (nvim / opencode / omp). Make sure those defaults exist on a machine
+# where nothing was chosen, so the first "ide" run has working panes.
+ensure_pane_defaults() {
+  local key name bin
+  for key in EDITOR TOP BOTTOM; do
+    if [ -n "$(config_get "$key")" ]; then
+      continue
+    fi
+    case "$key" in
+      EDITOR) name=nvim; bin=nvim ;;
+      TOP) name=opencode; bin=opencode ;;
+      BOTTOM) name=omp; bin=omp ;;
+    esac
+    ensure_tool "default" "$name" "$bin" || :
+  done
+  return 0
 }
 
 # ------------------------------------------------- opencode config assembly
@@ -416,6 +490,8 @@ main() {
       --no-tmux) DO_TMUX=0 ;;
       --no-path) DO_PATH=0 ;;
       --no-pick) DO_PICK=0 ;;
+      --no-install-tools) INSTALL_TOOLS=0 ;;
+      --install-tools) INSTALL_TOOLS=1 ;;
       --editor)
         [ "$#" -ge 2 ] || { echo "install: --editor needs a value." >&2; return 1; }
         EDITOR_SPEC="$2"
@@ -464,6 +540,7 @@ main() {
   install_file "$SOURCE_DIR/bin/ide" "$BIN_DIR/ide" "755"
   install_file "$SOURCE_DIR/bin/ide-focus" "$BIN_DIR/ide-focus" "755"
   install_file "$SOURCE_DIR/bin/ide-mouse" "$BIN_DIR/ide-mouse" "755"
+  install_file "$SOURCE_DIR/bin/ide-tools" "$BIN_DIR/ide-tools" "755"
 
   # 2) tmux config
   if [ "$DO_TMUX" -eq 1 ]; then
@@ -510,7 +587,9 @@ main() {
     add_to_path "$BIN_DIR"
   fi
 
-  # 7) prerequisite warnings
+  # 7) prerequisites and unchosen pane defaults
+  ensure_tool system tmux tmux || :
+  ensure_pane_defaults
   warn_missing "tmux" "the ide launcher needs it (macOS: brew install tmux; Debian/Ubuntu: sudo apt install tmux)."
   warn_missing "nvim" "the editor pane defaults to it (macOS: brew install neovim; Debian/Ubuntu: sudo apt install neovim)."
   warn_missing "opencode" "the top-right harness defaults to it (curl -fsSL https://opencode.ai/install | bash)."
