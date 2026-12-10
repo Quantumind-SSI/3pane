@@ -24,7 +24,7 @@ HEAD.
 | `bin/ide` | `~/.local/bin/ide` | Session launcher. Per-directory tmux sessions, remembers tool choices, interactive `--pick` menu, project discovery under `$HOME`. |
 | `bin/ide-focus` | `~/.local/bin/ide-focus` | Jump to a pane by role, number, or tool name. |
 | `bin/ide-mouse` | `~/.local/bin/ide-mouse` | Toggle tmux mouse mode. |
-| `bin/ide-tools` | `~/.local/bin/ide-tools` | Tool installer for the whole catalog. Installs a harness or editor that is not on the machine yet, preferring vendor installers that need no root. |
+| `bin/ide-tools` | `~/.local/bin/ide-tools` | Tool installer for the whole catalog. Installs a missing harness or editor, a system tool, or a language runtime (Node.js, Python/pipx, Homebrew), preferring vendor installers that need no root. |
 | `config/tmux.conf` | `~/.tmux.conf` | Pane borders with titles, mouse support, vim-style pane binds, Alt+hjkl without prefix, base index 1. |
 | `config/nvim/init.lua` | `~/.config/nvim/init.lua` | Editor pane: tmux-aware `<C-h/j/k/l>` navigation, live reload of agent edits, `:IdeDiff` review against git HEAD. |
 | `opencode/opencode.jsonc` | `~/.config/opencode/opencode.jsonc` | Generated at install time. Cloudflare MCP servers always included; mlx provider only on Apple Silicon; persona-constitution and lummenna MCP servers only when their repositories exist under `$HOME`. |
@@ -63,7 +63,7 @@ the packaged version are backed up to
 | `--no-tmux` | Skip the tmux config. |
 | `--no-path` | Never touch any shell rc file. |
 | `--no-pick` | Skip the interactive pane selection; flags still apply. |
-| `--no-install-tools` | Never install a missing harness or editor; report the gap with the manual install command instead. |
+| `--no-install-tools` | Never install anything: no pane tool, no system tool, no runtime. A gap is reported with its manual install command instead. |
 | `--install-tools` | Install missing tools automatically (the default). |
 | `--editor SPEC` | Default for the left pane, written to `~/.config/ide/config`. |
 | `--top SPEC` | Default for the top-right pane. |
@@ -71,10 +71,16 @@ the packaged version are backed up to
 
 The installer appends `~/.local/bin` to your PATH (zsh: `~/.zshrc`, bash:
 `~/.bashrc`) only when it is missing, using a marked block you can delete.
-tmux, and any pane tool that is not installed yet, are installed during
-setup (see "Installing harnesses and editors" below); `--no-install-tools`
-turns that off, and anything still missing then only produces a warning
-with an install hint, never a failure.
+
+Nothing has to be installed by hand. The moment you pick an editor and
+two harnesses (in the prompts, with `--editor/--top/--bottom`, or later
+with `ide --pick`), the installer installs the pane tools themselves, the
+system tools they depend on, and any language runtime a tool's installer
+needs: Node.js for the npm-based harnesses, Python and pipx for the
+pipx-based ones, and Homebrew for tools that only ship a package-manager
+formula (see "Installing harnesses and editors" below).
+`--no-install-tools` turns all of that off, and anything still missing
+then only produces a warning with an install hint, never a failure.
 
 ### Pane defaults: harness and editor detection
 
@@ -87,7 +93,8 @@ the `ide` launcher reads on every start.
 - Interactive (terminal) installs prompt per pane: editor left, harness A
   top right, harness B bottom right. Entries that are not installed are
   marked, and picking one installs it on the spot; `c` enters a custom
-  command such as `aider --model sonnet`; Enter keeps the current default.
+  command such as `aider --model sonnet`; Enter keeps the current
+  default, installing it when it is not on the machine yet.
 - Non-interactive installs (piped, CI) skip the prompts, install the
   builtin defaults for the slots nothing selected (`nvim` / `opencode` /
   `omp`), and honour flags when they are given:
@@ -103,8 +110,7 @@ then `tmux source-file ~/.tmux.conf`, then open a project with `ide [dir]`.
 Every tool the panes can use is installed by `ide-tools`, which the
 installer ships and the `ide` launcher calls on demand. A pane tool you
 request but that is missing gets installed during setup, so the first
-session starts with working panes. `tmux` is always ensured, because the
-launcher cannot run without it.
+session starts with working panes.
 
 ```sh
 ide-tools list              # every catalog entry with its state
@@ -115,13 +121,39 @@ ide-tools install crush     # (re)install even when present
 ide-tools which hx          # resolve an alias to a binary path
 ```
 
-`ensure` prints the binary path it resolved, one line per tool. Vendor
-installers that need no root come first wherever the tool documents one;
-Homebrew, npm, pipx, and the system package managers (apt, dnf, pacman,
-apk, with sudo) are the fallbacks. The exact command each tool would run
-is always visible up front with `ide-tools plan NAME`, and
-`IDE_TOOLS_DRY_RUN=1` prints the plans without running anything.
-`IDE_TOOLS_METHOD=npm` forces a method when the entry offers one.
+`ensure` prints the binary path it resolved, one line per tool.
+
+### What gets installed automatically
+
+The installer drives `ide-tools` in two rounds, and both run without
+asking anything:
+
+1. **System tools** (`curl`, `git`, `tmux`, plus the optional `fzf`,
+   `expect`, `shellcheck`) are ensured before the pane prompts appear,
+   because the pane installers download with curl, the launcher finds
+   projects with git, and nothing starts without tmux.
+2. **The pane tools themselves**, together with every runtime their
+   installer needs, at the moment a choice is made:
+   - a Node-based harness (gemini, crush, an npm-installed opencode)
+     gets Node.js first, as a versioned tarball into `~/.local` that
+     needs no root and no package manager;
+   - a pipx-based tool (aider) gets Python and pipx first;
+   - a tool that only ships a package-manager formula (emacs, helix on
+     macOS) gets Homebrew first, installed through its own vendor
+     installer when it is missing;
+   - on macOS, nvim skips Homebrew entirely and unpacks the official
+     release tarball into `~/.local`.
+
+Each entry has an ordered recipe list. A method whose prerequisites are
+already on the machine always wins; otherwise the prerequisites are
+bootstrapped, which is what keeps a clean machine free of manual steps.
+A recipe that fails is followed by the next one, so a broken download
+falls back to the package manager instead of leaving the machine half
+configured. The exact command each tool would run, including the
+runtimes it would fetch first, is always visible up front with
+`ide-tools plan NAME`, and `IDE_TOOLS_DRY_RUN=1` prints the plans
+without running anything. `IDE_TOOLS_METHOD=npm` forces a method when
+the entry offers it.
 
 | Tool | First choice | Alternatives |
 | ---- | ------------ | ------------ |
@@ -134,18 +166,24 @@ is always visible up front with `ide-tools plan NAME`, and
 | aider | `curl -LsSf https://aider.chat/install.sh \| sh` | `pipx install aider-chat` |
 | crush | `npm i -g @charmland/crush` | `brew install charmbracelet/tap/crush` |
 | goose | `curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh \| CONFIGURE=false bash` | `brew install block-goose-cli` |
-| nvim, vim, helix (hx), emacs, nano, micro | System package manager (`brew`, `apt`, `dnf`, `pacman`, `apk`); micro also has `curl https://get.micro.run \| bash` | |
+| nvim | macOS: the official release tarball into `~/.local` | `brew install neovim`, `apt`/`dnf`/`pacman`/`apk` |
+| vim, helix (hx), emacs, nano, micro | System package manager (`brew`, `apt`, `dnf`, `pacman`, `apk`); micro also has `curl https://get.micro.run \| bash` | |
+| node (runtime) | A pinned Node.js tarball into `~/.local` (`IDE_TOOLS_NODE_VERSION` bumps it) | `brew install node`, `apt`/`dnf`/`pacman`/`apk` |
+| python3, pipx (runtimes) | System package manager, else `pip install --user` | |
+| brew (runtime) | The Homebrew vendor installer, macOS only | |
 
 The opencode installer URL installs OpenCode 1, which is the line the
 generated `~/.config/opencode/opencode.jsonc` targets; for OpenCode 2 use
 `IDE_TOOLS_METHOD=npm ide-tools install opencode` with the `@opencode/cli`
-package, or point the recipe at `https://opencode.ai/v2/install`. gemini-cli
-now serves enterprise Gemini Code Assist licences (the free tier moved to
-Antigravity CLI in June 2026).
+package, or point the recipe at `https://opencode.ai/v2/install`. On a
+machine without Node the npm method bootstraps a runtime first, so that
+command needs no manual step. gemini-cli now serves enterprise Gemini
+Code Assist licences (the free tier moved to Antigravity CLI in June
+2026).
 
 To opt out entirely, pass `--no-install-tools` to the installer or to the
-`ide` launcher: a missing tool is then reported with its install command
-instead of being fetched.
+`ide` launcher: nothing is fetched, and a missing tool is reported with
+its install command instead.
 
 ## Usage
 
@@ -231,7 +269,7 @@ passes.
 three-pane tmux session under `expect`, drives nvim (`:IdeDiff`,
 `:IdeDiffOff`, autoread), `ide-focus`, `ide-mouse`, the remembered-tools
 memory, and the ide-tools dry-run paths. Requires tmux, nvim, expect and
-git.
+git; a normal `./install.sh` run installs all four when they are missing.
 
 ## Uninstall
 

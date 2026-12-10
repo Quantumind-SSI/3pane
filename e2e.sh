@@ -283,6 +283,11 @@ else
   fail "ide-tools list failed; log follows:"
   cat "$LOG"
 fi
+if "$E2E_TOOLS" known node python3 pipx brew >/dev/null 2>&1; then
+  ok "ide-tools catalog carries the runtime bootstraps"
+else
+  fail "ide-tools does not know one of node, python3, pipx, brew"
+fi
 if IDE_TOOLS_DRY_RUN=1 "$E2E_TOOLS" plan crush >"$LOG" 2>&1 && grep -q "crush" "$LOG"; then
   ok "ide-tools plan prints a recipe without running it"
 else
